@@ -1,0 +1,180 @@
+package dev.gsm.backend
+
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.cio.CIO
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationStopped
+import io.ktor.server.application.install
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.netty.Netty
+import io.ktor.server.plugins.calllogging.CallLogging
+import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.plugins.cors.routing.CORS
+import io.ktor.server.plugins.defaultheaders.DefaultHeaders
+import io.ktor.server.plugins.statuspages.StatusPages
+import io.ktor.server.request.receiveChannel
+import io.ktor.utils.io.readBuffer
+import kotlinx.io.readByteArray
+import kotlinx.serialization.SerializationException
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
+import io.ktor.server.response.respond
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.route
+import io.ktor.server.routing.routing
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.serialization.json.Json
+import org.slf4j.LoggerFactory
+
+fun main() {
+    val config = Config.fromEnv()
+    embeddedServer(Netty, host = config.host, port = config.port) {
+        gsmModule(config)
+    }.start(wait = true)
+}
+
+fun Application.gsmModule(
+    config: Config = Config.fromEnv(),
+    httpClient: HttpClient? = null,
+) {
+    val logger = LoggerFactory.getLogger("dev.gsm.backend.Application")
+    val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        explicitNulls = false
+    }
+
+    val ownClient = httpClient == null
+    val client = httpClient ?: HttpClient(CIO) {
+        install(HttpTimeout) {
+            connectTimeoutMillis = 10_000
+            requestTimeoutMillis = 20_000
+            socketTimeoutMillis = 20_000
+        }
+    }
+
+    val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val discord = DiscordClient(client, config, json)
+    val releaseCache = ReleaseCache(client, config, json)
+    val webhookHandler = WebhookHandler(config, json, discord, releaseCache, backgroundScope)
+
+    monitor.subscribe(ApplicationStopped) {
+        backgroundScope.cancel()
+        if (ownClient) client.close()
+    }
+
+    install(DefaultHeaders)
+    install(CallLogging)
+    install(ContentNegotiation) {
+        json(json)
+    }
+    install(CORS) {
+        allowMethod(HttpMethod.Get)
+        allowMethod(HttpMethod.Options)
+        allowHeader(HttpHeaders.ContentType)
+        if (config.corsOrigins.isEmpty()) {
+            anyHost()
+        } else {
+            config.corsOrigins.forEach { origin ->
+                val clean = origin.removePrefix("https://").removePrefix("http://")
+                allowHost(clean, schemes = listOf("https", "http"))
+            }
+        }
+    }
+    install(StatusPages) {
+        exception<Throwable> { call, cause ->
+            logger.error("Unhandled error on request", cause)
+            call.respond(HttpStatusCode.InternalServerError, ErrorResponse("internal server error"))
+        }
+    }
+
+    routing {
+        route("/api") {
+            get("/health") {
+                call.respond(HealthResponse("ok"))
+            }
+
+            get("/releases") {
+                val releases = releaseCache.list()
+                call.respond(releases)
+            }
+
+            get("/releases/latest") {
+                val mc = call.request.queryParameters["mc"]?.trim()?.takeIf { it.isNotEmpty() }
+                val latest = releaseCache.latest(mc)
+                if (latest == null) {
+                    call.respond(HttpStatusCode.NotFound, ErrorResponse("no release found"))
+                } else {
+                    call.respond(latest)
+                }
+            }
+
+            get("/updates/check") {
+                val mc = call.request.queryParameters["mc"].orEmpty().trim()
+                val current = call.request.queryParameters["current"].orEmpty().trim()
+                if (mc.isEmpty() || !VersionCompare.isValid(current)) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse("mc and a semantic current version are required"))
+                    return@get
+                }
+                val latest = releaseCache.latest(mc)
+                if (latest?.artifact == null) {
+                    call.respond(HttpStatusCode.NotFound, ErrorResponse("no release found"))
+                    return@get
+                }
+                call.respond(UpdateCheck(
+                    VersionCompare.compare(latest.version, current) > 0, current, latest.version,
+                    latest.tag, latest.url, latest.notes, latest.publishedAt, latest.artifact,
+                ))
+            }
+
+            post("/webhooks/github") {
+                val secret = config.githubWebhookSecret
+                if (secret.isNullOrBlank()) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("webhook secret not configured"))
+                    return@post
+                }
+                val limit = 2 * 1024 * 1024
+                val rawBody = call.receiveChannel().readBuffer(limit.toLong() + 1).readByteArray()
+                if (rawBody.size > limit) {
+                    call.respond(HttpStatusCode.PayloadTooLarge, ErrorResponse("payload too large"))
+                    return@post
+                }
+                val signature = call.request.headers["X-Hub-Signature-256"]
+                if (!WebhookVerifier.verify(secret, rawBody, signature)) {
+                    call.respond(HttpStatusCode.Unauthorized, ErrorResponse("invalid signature"))
+                    return@post
+                }
+                val event = call.request.headers["X-GitHub-Event"].orEmpty()
+                if (event.isEmpty()) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse("missing event header"))
+                    return@post
+                }
+                try {
+                    val body = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(rawBody)).toString()
+                    if (!webhookHandler.handle(event, body, call.request.headers["X-GitHub-Delivery"])) {
+                        call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("delivery queue full"))
+                        return@post
+                    }
+                } catch (_: CharacterCodingException) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid UTF-8"))
+                    return@post
+                } catch (_: SerializationException) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid payload"))
+                    return@post
+                }
+                call.respond(HttpStatusCode.Accepted, WebhookAck(ok = true, event = event))
+            }
+        }
+    }
+}

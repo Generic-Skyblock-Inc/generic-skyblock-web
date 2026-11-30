@@ -1,0 +1,391 @@
+:root {
+  color-scheme: dark;
+  --bg: #0f1012;
+  --panel: #141518;
+  --raised: #1a1c20;
+  --popup: #1e2025;
+  --input: #0c0d0f;
+  --hover: #22242a;
+  --pressed: #2b2e35;
+  --selected: #25282e;
+  --text: #ecedef;
+  --secondary: #b3b7be;
+  --muted: #7d828b;
+  --divider: #22242a;
+  --outline: #2e3138;
+  --edge: #4b505a;
+  --accent: #4a8cf7;
+  --accent-hover: #649ef9;
+  --on-accent: #0c1016;
+  --error: #f2938c;
+  --scrim: rgba(9, 10, 12, 0.55);
+  --radius-frame: 14px;
+  --radius-panel: 10px;
+  --radius-card: 8px;
+  --radius-control: 6px;
+  --radius-mark: 4px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 1rem/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.site {
+  max-width: 720px;
+  min-height: 100dvh;
+  margin-inline: auto;
+  padding: 28px 20px;
+  display: flex;
+  flex-direction: column;
+}
+
+.site-header,
+.site-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: 16px;
+}
+
+.site-header {
+  margin-bottom: 40px;
+}
+
+.site-footer {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--divider);
+  color: var(--secondary);
+  font-size: 0.875rem;
+}
+
+main {
+  padding-bottom: 48px;
+  overflow-wrap: anywhere;
+}
+
+main:has(.hero) {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding-bottom: 40px;
+}
+
+.hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.hero > p {
+  max-width: 50ch;
+  color: var(--secondary);
+}
+
+.hero .actions {
+  justify-content: center;
+}
+
+h1,
+h2,
+p,
+ol,
+ul {
+  margin: 0;
+}
+
+h1,
+h2 {
+  line-height: 1.25;
+  text-wrap: balance;
+}
+
+h1 {
+  margin-bottom: 12px;
+  font-size: 2rem;
+  letter-spacing: -0.025em;
+}
+
+h2 {
+  margin-bottom: 8px;
+  font-size: 1.125rem;
+}
+
+p {
+  margin-bottom: 12px;
+  text-wrap: pretty;
+}
+
+ol,
+ul {
+  padding-inline-start: 1.35em;
+}
+
+li + li {
+  margin-top: 4px;
+}
+
+a {
+  color: var(--accent-hover);
+  text-underline-offset: 0.18em;
+}
+
+a:focus-visible,
+button:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--accent-hover);
+  outline-offset: 3px;
+}
+
+code,
+kbd {
+  background: var(--raised);
+  color: var(--text);
+  border-radius: var(--radius-mark);
+  padding: 2px 5px;
+  font: 0.875em ui-monospace, monospace;
+}
+
+.brand,
+.quiet-links a {
+  display: inline-flex;
+  min-height: 40px;
+  align-items: center;
+}
+
+.brand {
+  color: var(--text);
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.quiet-links {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 16px;
+  font-size: 0.875rem;
+}
+
+.quiet-links a {
+  color: var(--secondary);
+  text-decoration: none;
+}
+
+.quiet-links a:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.button {
+  display: inline-flex;
+  min-height: 40px;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-control);
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 550;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.button:hover {
+  background: var(--hover);
+  border-color: var(--edge);
+}
+
+.button:active {
+  background: var(--pressed);
+}
+
+.button-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  font-weight: 650;
+}
+
+.button-primary:hover,
+.button-primary:active {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.install,
+.prose h2 {
+  margin-top: 28px;
+}
+
+.hero .install {
+  width: 100%;
+  max-width: 520px;
+  margin-top: 36px;
+  padding-top: 24px;
+  border-top: 1px solid var(--divider);
+  text-align: left;
+}
+
+.prose li,
+.prose p,
+.install li {
+  color: var(--secondary);
+}
+
+.prose ul {
+  margin-bottom: 12px;
+}
+
+.prose .date {
+  margin-bottom: 24px;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+body:has(.download-dialog[open]) {
+  overflow: hidden;
+}
+
+.download-dialog {
+  width: min(28rem, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-frame);
+  background: var(--popup);
+  color: var(--text);
+  text-align: left;
+}
+
+.download-dialog::backdrop {
+  background: var(--scrim);
+}
+
+.download-content {
+  padding: 16px;
+}
+
+.download-header,
+.release-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.download-header {
+  align-items: flex-start;
+}
+
+.download-header h2,
+.release-header h2 {
+  margin: 0;
+}
+
+.download-header code {
+  display: inline-block;
+  margin-top: 6px;
+}
+
+.download-options,
+.release-files {
+  list-style: none;
+  padding: 0;
+}
+
+.download-options {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.download-options li + li {
+  margin: 0;
+}
+
+.download-option {
+  width: 100%;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+}
+
+.download-option span,
+.file-size,
+.release-header time,
+.checksum {
+  color: var(--secondary);
+  font-size: 0.875rem;
+}
+
+.download-footer {
+  margin-top: 12px;
+  border-top: 1px solid var(--outline);
+}
+
+.release-list {
+  display: grid;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.release {
+  padding: 16px;
+  background: var(--panel);
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-card);
+}
+
+.release-header {
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+
+.release-notes {
+  margin: 10px 0 0;
+  color: var(--secondary);
+  white-space: pre-wrap;
+}
+
+.release-files:not(:empty) {
+  margin-top: 12px;
+}
+
+.release-files li + li {
+  margin-top: 8px;
+}
+
+.checksum summary {
+  width: fit-content;
+  min-height: 40px;
+  padding-block: 8px;
+  cursor: pointer;
+}
+
+.checksum code {
+  display: inline-block;
+  background: var(--input);
+  overflow-wrap: anywhere;
+}
