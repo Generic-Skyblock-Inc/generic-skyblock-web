@@ -2,6 +2,7 @@ package dev.gsm.backend
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 
 @Serializable
 data class HealthResponse(
@@ -249,4 +250,37 @@ data class UpdateCheck(
     val notes: String,
     val publishedAt: String,
     val artifact: ReleaseArtifact,
+)
+
+@Serializable
+data class AuthChallengeResponse(
+    val serverId: String,
+    val expiresInSeconds: Long,
+)
+
+@Serializable
+data class AuthVerifyRequest(
+    val username: String,
+    val serverId: String,
+)
+
+@Serializable
+data class AuthVerifyResponse(
+    val token: String,
+    val uuid: String,
+    val name: String,
+    val expiresInSeconds: Long,
+)
+
+@Serializable
+data class MojangHasJoinedResponse(
+    val id: String? = null,
+    val name: String? = null,
+)
+
+@Serializable
+data class PvResponse(
+    val uuid: String,
+    val name: String,
+    val profiles: JsonArray,
 )

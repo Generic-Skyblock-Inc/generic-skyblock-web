@@ -1,0 +1,252 @@
+package dev.gsm.backend
+
+import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.parameter
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.encodeURLPathPart
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import org.slf4j.LoggerFactory
+
+sealed interface PvResult {
+    data class Success(val response: PvResponse) : PvResult
+    data object NotFound : PvResult
+    data class RateLimited(val retryAfterSeconds: Long) : PvResult
+    data class UpstreamRateLimited(val retryAfterSeconds: Long) : PvResult
+    data object UpstreamUnavailable : PvResult
+}
+
+class PvService(
+    private val http: HttpClient,
+    private val config: Config,
+    private val json: Json,
+    private val scope: CoroutineScope,
+    private val upstreamRateLimiter: RateLimiter = RateLimiter(
+        maxRequests = config.pvUpstreamRateLimitPerMinute,
+        clockMillis = System::currentTimeMillis,
+    ),
+    private val maxCacheEntries: Int = 512,
+    private val clockMillis: () -> Long = System::currentTimeMillis,
+) {
+    private val logger = LoggerFactory.getLogger(PvService::class.java)
+    private val cacheLock = Any()
+    private val cache = LinkedHashMap<String, CacheEntry>(64, 0.75f, true)
+    private val inFlightMutex = Mutex()
+    private val inFlight = mutableMapOf<String, CompletableDeferred<PvResult>>()
+
+    private data class CacheEntry(
+        val response: PvResponse,
+        val expiresAtMillis: Long,
+    )
+
+    suspend fun getProfile(queryName: String, apiKey: String): PvResult {
+        val normalizedKey = normalizePlayerQuery(queryName) ?: return PvResult.NotFound
+
+        getFreshCached(normalizedKey)?.let { return PvResult.Success(it) }
+
+        var isLeader = false
+        val deferred = inFlightMutex.withLock {
+            getFreshCached(normalizedKey)?.let { return PvResult.Success(it) }
+            val existing = inFlight[normalizedKey]
+            if (existing != null) {
+                existing
+            } else {
+                isLeader = true
+                CompletableDeferred<PvResult>().also { inFlight[normalizedKey] = it }
+            }
+        }
+
+        if (!isLeader) {
+            return deferred.await()
+        }
+
+        val job = scope.launch {
+            var result: PvResult? = null
+            try {
+                result = fetchUpstream(queryName, normalizedKey, apiKey)
+            } catch (e: CancellationException) {
+                deferred.cancel(e)
+                throw e
+            } catch (e: Exception) {
+                logger.warn("Unexpected error fetching SkyBlock profiles: {}", e.message)
+                result = PvResult.UpstreamUnavailable
+            } finally {
+                inFlightMutex.withLock {
+                    inFlight.remove(normalizedKey)
+                }
+                if (!deferred.isCompleted) {
+                    deferred.complete(result ?: PvResult.UpstreamUnavailable)
+                }
+            }
+        }
+
+        if (job.isCancelled && !deferred.isCompleted) {
+            inFlightMutex.withLock { inFlight.remove(normalizedKey) }
+            deferred.cancel()
+        }
+
+        return deferred.await()
+    }
+
+    private suspend fun fetchUpstream(queryName: String, normalizedKey: String, apiKey: String): PvResult {
+        when (val budget = upstreamRateLimiter.tryAcquire(UPSTREAM_LIMIT_KEY)) {
+            is RateLimitResult.Allowed -> Unit
+            is RateLimitResult.Denied -> {
+                getStaleCached(normalizedKey)?.let { return PvResult.Success(it) }
+                return PvResult.UpstreamRateLimited(budget.retryAfterSeconds)
+            }
+        }
+
+        val encodedName = queryName.encodeURLPathPart()
+        val response = try {
+            http.get("${config.skyApiBase}/$encodedName/skyblock") {
+                parameter("apiKey", apiKey)
+                header(HttpHeaders.Accept, "application/json")
+                header(HttpHeaders.UserAgent, "gsm-backend/1.0")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn("Upstream Sky API request failed: {}", e.message)
+            return PvResult.UpstreamUnavailable
+        }
+
+        when (response.status) {
+            HttpStatusCode.NotFound, HttpStatusCode.BadRequest -> return PvResult.NotFound
+            HttpStatusCode.TooManyRequests -> {
+                val retryAfter = response.headers[HttpHeaders.RetryAfter]
+                    ?.trim()
+                    ?.toLongOrNull()
+                    ?.coerceAtLeast(1L)
+                    ?: DEFAULT_UPSTREAM_RETRY_AFTER_SECONDS
+                return PvResult.RateLimited(retryAfter)
+            }
+            HttpStatusCode.OK -> Unit
+            else -> {
+                logger.warn("Upstream Sky API returned HTTP {}", response.status.value)
+                return PvResult.UpstreamUnavailable
+            }
+        }
+
+        val bodyText = try {
+            response.bodyAsText()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn("Failed reading upstream Sky API response: {}", e.message)
+            return PvResult.UpstreamUnavailable
+        }
+
+        val root = runCatching {
+            json.parseToJsonElement(bodyText) as? JsonObject
+        }.getOrNull() ?: return PvResult.UpstreamUnavailable
+
+        val success = (root["success"] as? JsonPrimitive)?.booleanOrNull
+        if (success == false) {
+            val cause = (root["cause"] as? JsonPrimitive)?.contentOrNull.orEmpty().lowercase()
+            return when {
+                isNotFoundCause(cause) -> PvResult.NotFound
+                isRateLimitCause(cause) -> PvResult.RateLimited(DEFAULT_UPSTREAM_RETRY_AFTER_SECONDS)
+                else -> PvResult.UpstreamUnavailable
+            }
+        }
+
+        val resolvedUuid = parseUuidHeader(response.headers["X-Player-Uuid"])
+            ?: normalizedKey.takeIf { JwtService.UUID_REGEX.matches(it) }
+            ?: parseUuidHeader((root["uuid"] as? JsonPrimitive)?.contentOrNull)
+            ?: return PvResult.UpstreamUnavailable
+
+        val resolvedName = response.headers["X-Player-Name"]
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: queryName
+
+        val trimmedProfiles = PvProfileTrim.trim(root, resolvedUuid)
+        val pvResponse = PvResponse(
+            uuid = resolvedUuid,
+            name = resolvedName,
+            profiles = trimmedProfiles,
+        )
+
+        putCached(normalizedKey, pvResponse)
+        return PvResult.Success(pvResponse)
+    }
+
+    private fun getFreshCached(key: String): PvResponse? = synchronized(cacheLock) {
+        val entry = cache[key] ?: return null
+        if (clockMillis() < entry.expiresAtMillis) entry.response else null
+    }
+
+    private fun getStaleCached(key: String): PvResponse? = synchronized(cacheLock) {
+        cache[key]?.response
+    }
+
+    private fun putCached(normalizedQuery: String, response: PvResponse) {
+        val expiresAt = clockMillis() + config.pvCacheTtlSeconds * 1000L
+        val entry = CacheEntry(response = response, expiresAtMillis = expiresAt)
+        val keys = linkedSetOf(
+            normalizedQuery,
+            response.uuid,
+            response.name.lowercase(),
+        )
+        synchronized(cacheLock) {
+            for (k in keys) {
+                cache[k] = entry
+            }
+            while (cache.size > maxCacheEntries) {
+                val oldest = cache.entries.iterator().next()
+                cache.remove(oldest.key)
+            }
+        }
+    }
+
+    companion object {
+        private const val UPSTREAM_LIMIT_KEY = "upstream"
+        private const val DEFAULT_UPSTREAM_RETRY_AFTER_SECONDS = 5L
+        private val UNDASHED_UUID_REGEX = Regex("^[0-9a-fA-F]{32}$")
+        private val DASHED_UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+        fun normalizePlayerQuery(raw: String): String? {
+            val trimmed = raw.trim()
+            return when {
+                JwtService.USERNAME_REGEX.matches(trimmed) -> trimmed.lowercase()
+                UNDASHED_UUID_REGEX.matches(trimmed) -> trimmed.lowercase()
+                DASHED_UUID_REGEX.matches(trimmed) -> trimmed.replace("-", "").lowercase()
+                else -> null
+            }
+        }
+
+        private fun parseUuidHeader(raw: String?): String? {
+            val cleaned = raw?.trim()?.replace("-", "")?.lowercase() ?: return null
+            return cleaned.takeIf { JwtService.UUID_REGEX.matches(it) }
+        }
+
+        private fun isNotFoundCause(cause: String): Boolean =
+            cause.contains("not found") ||
+                cause.contains("no player") ||
+                cause.contains("invalid username") ||
+                cause.contains("invalid uuid") ||
+                cause.contains("does not exist") ||
+                cause.contains("unknown player") ||
+                cause.contains("couldn't find") ||
+                cause.contains("could not find")
+
+        private fun isRateLimitCause(cause: String): Boolean =
+            cause.contains("rate limit") ||
+                cause.contains("throttle") ||
+                cause.contains("too many requests")
+    }
+}

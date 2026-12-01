@@ -8,6 +8,7 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.ApplicationStopped
 import io.ktor.server.application.install
 import io.ktor.server.engine.embeddedServer
@@ -18,23 +19,24 @@ import io.ktor.server.plugins.cors.routing.CORS
 import io.ktor.server.plugins.defaultheaders.DefaultHeaders
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.receiveChannel
-import io.ktor.utils.io.readBuffer
-import kotlinx.io.readByteArray
-import kotlinx.serialization.SerializationException
-import java.nio.ByteBuffer
-import java.nio.charset.CharacterCodingException
-import java.nio.charset.CodingErrorAction
+import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
+import io.ktor.utils.io.readBuffer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.io.readByteArray
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 
 fun main() {
     val config = Config.fromEnv()
@@ -46,6 +48,7 @@ fun main() {
 fun Application.gsmModule(
     config: Config = Config.fromEnv(),
     httpClient: HttpClient? = null,
+    clockMillis: () -> Long = System::currentTimeMillis,
 ) {
     val logger = LoggerFactory.getLogger("dev.gsm.backend.Application")
     val json = Json {
@@ -67,6 +70,21 @@ fun Application.gsmModule(
     val discord = DiscordClient(client, config, json)
     val releaseCache = ReleaseCache(client, config, json)
     val webhookHandler = WebhookHandler(config, json, discord, releaseCache, backgroundScope)
+    val jwtService = JwtService(config.authJwtSecret, config.authJwtTtlSeconds, json, clockMillis)
+    val mojangAuth = MojangAuthService(client, jwtService, json, clockMillis = clockMillis)
+    val authChallengeLimiter = RateLimiter(config.authRateLimitPerMinute, clockMillis = clockMillis)
+    val authVerifyLimiter = RateLimiter(config.authRateLimitPerMinute, clockMillis = clockMillis)
+    val pvUuidLimiter = RateLimiter(config.pvRateLimitPerMinute, clockMillis = clockMillis)
+    val pvIpLimiter = RateLimiter(config.pvIpRateLimitPerMinute, clockMillis = clockMillis)
+    val pvUpstreamLimiter = RateLimiter(config.pvUpstreamRateLimitPerMinute, clockMillis = clockMillis)
+    val pvService = PvService(
+        http = client,
+        config = config,
+        json = json,
+        scope = backgroundScope,
+        upstreamRateLimiter = pvUpstreamLimiter,
+        clockMillis = clockMillis,
+    )
 
     monitor.subscribe(ApplicationStopped) {
         backgroundScope.cancel()
@@ -80,8 +98,10 @@ fun Application.gsmModule(
     }
     install(CORS) {
         allowMethod(HttpMethod.Get)
+        allowMethod(HttpMethod.Post)
         allowMethod(HttpMethod.Options)
         allowHeader(HttpHeaders.ContentType)
+        allowHeader(HttpHeaders.Authorization)
         if (config.corsOrigins.isEmpty()) {
             anyHost()
         } else {
@@ -143,6 +163,121 @@ fun Application.gsmModule(
                 ))
             }
 
+            post("/auth/challenge") {
+                when (val limit = authChallengeLimiter.tryAcquire(call.clientIp())) {
+                    is RateLimitResult.Denied -> {
+                        call.response.header(HttpHeaders.RetryAfter, limit.retryAfterSeconds.toString())
+                        call.respond(HttpStatusCode.TooManyRequests, ErrorResponse("rate limited"))
+                        return@post
+                    }
+                    RateLimitResult.Allowed -> Unit
+                }
+                call.respond(HttpStatusCode.OK, mojangAuth.issueChallenge())
+            }
+
+            post("/auth/verify") {
+                when (val limit = authVerifyLimiter.tryAcquire(call.clientIp())) {
+                    is RateLimitResult.Denied -> {
+                        call.response.header(HttpHeaders.RetryAfter, limit.retryAfterSeconds.toString())
+                        call.respond(HttpStatusCode.TooManyRequests, ErrorResponse("rate limited"))
+                        return@post
+                    }
+                    RateLimitResult.Allowed -> Unit
+                }
+                val limit = 4 * 1024
+                val rawBody = call.receiveChannel().readBuffer(limit.toLong() + 1).readByteArray()
+                if (rawBody.size > limit) {
+                    call.respond(HttpStatusCode.PayloadTooLarge, ErrorResponse("payload too large"))
+                    return@post
+                }
+                val request = try {
+                    val body = Charsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(ByteBuffer.wrap(rawBody))
+                        .toString()
+                    json.decodeFromString<AuthVerifyRequest>(body)
+                } catch (_: CharacterCodingException) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid UTF-8"))
+                    return@post
+                } catch (_: SerializationException) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid payload"))
+                    return@post
+                }
+
+                when (val result = mojangAuth.verify(request.username, request.serverId)) {
+                    is AuthVerifyResult.Success -> call.respond(HttpStatusCode.OK, result.response)
+                    AuthVerifyResult.InvalidRequest ->
+                        call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid username or serverId"))
+                    AuthVerifyResult.InvalidChallenge ->
+                        call.respond(HttpStatusCode.Unauthorized, ErrorResponse("invalid or expired challenge"))
+                    AuthVerifyResult.VerificationFailed ->
+                        call.respond(HttpStatusCode.Unauthorized, ErrorResponse("mojang session verification failed"))
+                    AuthVerifyResult.MojangUnavailable ->
+                        call.respond(HttpStatusCode.BadGateway, ErrorResponse("mojang session service unavailable"))
+                }
+            }
+
+            get("/pv/{name}") {
+                val authHeader = call.request.headers[HttpHeaders.Authorization]
+                val token = authHeader
+                    ?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }
+                    ?.substring(7)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                val claims = token?.let { jwtService.verify(it) }
+                if (claims == null) {
+                    call.respond(HttpStatusCode.Unauthorized, ErrorResponse("invalid or expired auth token"))
+                    return@get
+                }
+
+                val apiKey = config.skyApiKey
+                if (apiKey.isNullOrBlank()) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("profile viewer api not configured"))
+                    return@get
+                }
+
+                val name = call.parameters["name"].orEmpty().trim()
+                if (PvService.normalizePlayerQuery(name) == null) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid player name"))
+                    return@get
+                }
+
+                when (val uuidLimit = pvUuidLimiter.tryAcquire(claims.uuid)) {
+                    is RateLimitResult.Denied -> {
+                        call.response.header(HttpHeaders.RetryAfter, uuidLimit.retryAfterSeconds.toString())
+                        call.respond(HttpStatusCode.TooManyRequests, ErrorResponse("rate limited"))
+                        return@get
+                    }
+                    RateLimitResult.Allowed -> Unit
+                }
+
+                when (val ipLimit = pvIpLimiter.tryAcquire(call.clientIp())) {
+                    is RateLimitResult.Denied -> {
+                        call.response.header(HttpHeaders.RetryAfter, ipLimit.retryAfterSeconds.toString())
+                        call.respond(HttpStatusCode.TooManyRequests, ErrorResponse("rate limited"))
+                        return@get
+                    }
+                    RateLimitResult.Allowed -> Unit
+                }
+
+                when (val result = pvService.getProfile(name, apiKey)) {
+                    is PvResult.Success -> call.respond(HttpStatusCode.OK, result.response)
+                    PvResult.NotFound ->
+                        call.respond(HttpStatusCode.NotFound, ErrorResponse("player not found"))
+                    is PvResult.RateLimited -> {
+                        call.response.header(HttpHeaders.RetryAfter, result.retryAfterSeconds.toString())
+                        call.respond(HttpStatusCode.TooManyRequests, ErrorResponse("rate limited"))
+                    }
+                    is PvResult.UpstreamRateLimited -> {
+                        call.response.header(HttpHeaders.RetryAfter, result.retryAfterSeconds.toString())
+                        call.respond(HttpStatusCode.TooManyRequests, ErrorResponse("upstream rate limit reached"))
+                    }
+                    PvResult.UpstreamUnavailable ->
+                        call.respond(HttpStatusCode.BadGateway, ErrorResponse("upstream api unavailable"))
+                }
+            }
+
             post("/webhooks/github") {
                 val secret = config.githubWebhookSecret
                 if (secret.isNullOrBlank()) {
@@ -183,4 +318,13 @@ fun Application.gsmModule(
             }
         }
     }
+}
+
+private fun ApplicationCall.clientIp(): String {
+    val forwarded = request.headers["X-Forwarded-For"]
+        ?.substringBefore(',')
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.take(64)
+    return forwarded ?: request.local.remoteAddress.ifBlank { "unknown" }
 }

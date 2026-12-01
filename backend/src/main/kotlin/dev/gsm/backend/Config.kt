@@ -20,12 +20,25 @@ data class Config(
     val embedColor: Int,
     val releaseCacheTtlSeconds: Long,
     val corsOrigins: Set<String>,
+    val skyApiBase: String = "http://127.0.0.1:3010",
+    val skyApiKey: String? = null,
+    val authJwtSecret: String? = null,
+    val authJwtTtlSeconds: Long = 21_600L,
+    val authRateLimitPerMinute: Int = 20,
+    val pvRateLimitPerMinute: Int = 10,
+    val pvIpRateLimitPerMinute: Int = 20,
+    val pvUpstreamRateLimitPerMinute: Int = 60,
+    val pvCacheTtlSeconds: Long = 180L,
 ) {
     val modFullRepo: String get() = "$githubOrg/$modRepo"
 
     companion object {
         fun fromEnv(env: Map<String, String> = System.getenv()): Config {
             fun get(key: String): String? = env[key]?.trim()?.takeIf { it.isNotEmpty() }
+            fun positiveInt(key: String, default: Int): Int =
+                get(key)?.toIntOrNull()?.takeIf { it > 0 } ?: default
+            fun positiveLong(key: String, default: Long): Long =
+                get(key)?.toLongOrNull()?.takeIf { it > 0 } ?: default
 
             val map = env["GITHUB_DISCORD_MAP"]
                 ?.split(',')
@@ -79,6 +92,15 @@ data class Config(
                 embedColor = color,
                 releaseCacheTtlSeconds = get("RELEASE_CACHE_TTL_SECONDS")?.toLongOrNull() ?: 300L,
                 corsOrigins = origins,
+                skyApiBase = (get("SKY_API_BASE") ?: "http://127.0.0.1:3010").trimEnd('/'),
+                skyApiKey = get("SKY_API_KEY"),
+                authJwtSecret = get("AUTH_JWT_SECRET"),
+                authJwtTtlSeconds = positiveLong("AUTH_JWT_TTL_SECONDS", 21_600L),
+                authRateLimitPerMinute = positiveInt("AUTH_RATE_LIMIT_PER_MINUTE", 20),
+                pvRateLimitPerMinute = positiveInt("PV_RATE_LIMIT_PER_MINUTE", 10),
+                pvIpRateLimitPerMinute = positiveInt("PV_IP_RATE_LIMIT_PER_MINUTE", 20),
+                pvUpstreamRateLimitPerMinute = positiveInt("PV_UPSTREAM_RATE_LIMIT_PER_MINUTE", 60),
+                pvCacheTtlSeconds = get("PV_CACHE_TTL_SECONDS")?.toLongOrNull()?.takeIf { it >= 0 } ?: 180L,
             )
         }
     }
