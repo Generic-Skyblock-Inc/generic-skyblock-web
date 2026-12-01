@@ -131,9 +131,15 @@ fun Application.gsmModule(
                     call.respond(HttpStatusCode.NotFound, ErrorResponse("no release found"))
                     return@get
                 }
+                val legacyOrg = VersionCompare.compare(current, "0.1.6") <= 0
+                val newPrefix = "https://github.com/${config.modFullRepo}/"
+                val oldPrefix = "https://github.com/Generic-Skyblock-Incorporated/${config.modRepo}/"
+                fun compatUrl(url: String) =
+                    if (legacyOrg && url.startsWith(newPrefix, ignoreCase = true)) oldPrefix + url.substring(newPrefix.length) else url
+                val artifact = latest.artifact.copy(downloadUrl = compatUrl(latest.artifact.downloadUrl))
                 call.respond(UpdateCheck(
                     VersionCompare.compare(latest.version, current) > 0, current, latest.version,
-                    latest.tag, latest.url, latest.notes, latest.publishedAt, latest.artifact,
+                    latest.tag, compatUrl(latest.url), latest.notes, latest.publishedAt, artifact,
                 ))
             }
 

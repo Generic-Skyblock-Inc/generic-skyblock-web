@@ -32,10 +32,10 @@ interface GitHubRelease {
   assets: GitHubAsset[];
 }
 
-export const modRepository = "https://github.com/Generic-Skyblock-Incorporated/generic-skyblock-mod";
+export const modRepository = "https://github.com/Generic-Skyblock-Inc/generic-skyblock-mod";
 
 const backendUrl = process.env.BACKEND_URL || "http://127.0.0.1:8085";
-const githubReleasesUrl = "https://api.github.com/repos/Generic-Skyblock-Incorporated/generic-skyblock-mod/releases";
+const githubReleasesUrl = "https://api.github.com/repos/Generic-Skyblock-Inc/generic-skyblock-mod/releases";
 const jarPattern = /^gsm-([0-9]+(?:\.[0-9]+)*)-.*\.jar$/;
 
 function isReleaseArtifact(value: unknown): value is ReleaseArtifact {

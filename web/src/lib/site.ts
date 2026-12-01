@@ -2,7 +2,7 @@ export const modOrigin = "https://genericskyblockmod.com";
 export const botOrigin = "https://bot.genericskyblockmod.com";
 export const modHosts = ["genericskyblockmod.com", "client.genericskyblockmod.com"];
 export const botHosts = ["bot.genericskyblockmod.com", "bot.localhost"];
-export const botRepository = "https://github.com/Generic-Skyblock-Incorporated/generic-skyblock-bot";
+export const botRepository = "https://github.com/Generic-Skyblock-Inc/generic-skyblock-bot";
 
 function splitHost(host: string | null) {
   const [hostname, port] = (host ?? "").toLowerCase().split(":", 2);

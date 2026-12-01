@@ -34,7 +34,7 @@ export default function TermsPage() {
       <p>We may update these terms. Continuing to use the bot after a change means you accept the updated terms.</p>
 
       <h2>Contact</h2>
-      <p>Questions or problems? Open an issue on <a href="https://github.com/Generic-Skyblock-Incorporated/generic-skyblock-bot/issues">GitHub</a>.</p>
+      <p>Questions or problems? Open an issue on <a href="https://github.com/Generic-Skyblock-Inc/generic-skyblock-bot/issues">GitHub</a>.</p>
     </article>
   );
 }

@@ -31,7 +31,7 @@ export default function PrivacyPage() {
       <p>The bot is meant for people old enough to use Discord under Discord's own age requirements.</p>
 
       <h2>Your choices</h2>
-      <p>Since no personal data is stored, there's nothing to delete. You can stop using the bot or remove it from your server at any time. If you have questions or concerns, open an issue on <a href="https://github.com/Generic-Skyblock-Incorporated/generic-skyblock-bot/issues">GitHub</a>.</p>
+      <p>Since no personal data is stored, there's nothing to delete. You can stop using the bot or remove it from your server at any time. If you have questions or concerns, open an issue on <a href="https://github.com/Generic-Skyblock-Inc/generic-skyblock-bot/issues">GitHub</a>.</p>
 
       <h2>Changes</h2>
       <p>We may update this policy and will change the date above when we do.</p>

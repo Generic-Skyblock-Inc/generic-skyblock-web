@@ -62,7 +62,7 @@ data class Config(
             return Config(
                 host = get("HOST") ?: "127.0.0.1",
                 port = get("PORT")?.toIntOrNull() ?: 8085,
-                githubOrg = get("GITHUB_ORG") ?: "Generic-Skyblock-Incorporated",
+                githubOrg = get("GITHUB_ORG") ?: "Generic-Skyblock-Inc",
                 modRepo = get("MOD_REPO") ?: "generic-skyblock-mod",
                 githubToken = get("GITHUB_TOKEN"),
                 githubWebhookSecret = get("GITHUB_WEBHOOK_SECRET"),
