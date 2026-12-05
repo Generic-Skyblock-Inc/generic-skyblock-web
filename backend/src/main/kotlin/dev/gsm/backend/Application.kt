@@ -3,9 +3,12 @@ package dev.gsm.backend
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.toHttpDate
+import io.ktor.util.date.GMTDate
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
@@ -21,6 +24,7 @@ import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
@@ -35,6 +39,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 import java.nio.ByteBuffer
+import java.nio.file.Path
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 
@@ -76,6 +81,8 @@ fun Application.gsmModule(
     val authVerifyLimiter = RateLimiter(config.authRateLimitPerMinute, clockMillis = clockMillis)
     val pvUuidLimiter = RateLimiter(config.pvRateLimitPerMinute, clockMillis = clockMillis)
     val pvIpLimiter = RateLimiter(config.pvIpRateLimitPerMinute, clockMillis = clockMillis)
+    val secretsUuidLimiter = RateLimiter(config.secretsRateLimitPerMinute, clockMillis = clockMillis)
+    val secretsIpLimiter = RateLimiter(config.secretsIpRateLimitPerMinute, clockMillis = clockMillis)
     val pvUpstreamLimiter = RateLimiter(config.pvUpstreamRateLimitPerMinute, clockMillis = clockMillis)
     val pvService = PvService(
         http = client,
@@ -85,6 +92,11 @@ fun Application.gsmModule(
         upstreamRateLimiter = pvUpstreamLimiter,
         clockMillis = clockMillis,
     )
+
+    val priceCache = PriceCache(
+        client, json, Path.of(config.priceCacheFile), config.priceRefreshSeconds * 1_000, clockMillis = clockMillis,
+    )
+    priceCache.start(backgroundScope)
 
     monitor.subscribe(ApplicationStopped) {
         backgroundScope.cancel()
@@ -137,6 +149,17 @@ fun Application.gsmModule(
                 } else {
                     call.respond(latest)
                 }
+            }
+
+            get("/prices/lowestbin") {
+                val snapshot = priceCache.lowestBin
+                if (snapshot == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("prices not loaded yet"))
+                    return@get
+                }
+                call.response.header(HttpHeaders.CacheControl, "public, max-age=${PriceCache.MAX_AGE_SECONDS}")
+                call.response.header(HttpHeaders.LastModified, GMTDate(snapshot.fetchedAtMillis).toHttpDate())
+                call.respondText(snapshot.body, ContentType.Application.Json)
             }
 
             get("/updates/check") {
@@ -263,6 +286,69 @@ fun Application.gsmModule(
 
                 when (val result = pvService.getProfile(name, apiKey)) {
                     is PvResult.Success -> call.respond(HttpStatusCode.OK, result.response)
+                    PvResult.NotFound ->
+                        call.respond(HttpStatusCode.NotFound, ErrorResponse("player not found"))
+                    is PvResult.RateLimited -> {
+                        call.response.header(HttpHeaders.RetryAfter, result.retryAfterSeconds.toString())
+                        call.respond(HttpStatusCode.TooManyRequests, ErrorResponse("rate limited"))
+                    }
+                    is PvResult.UpstreamRateLimited -> {
+                        call.response.header(HttpHeaders.RetryAfter, result.retryAfterSeconds.toString())
+                        call.respond(HttpStatusCode.TooManyRequests, ErrorResponse("upstream rate limit reached"))
+                    }
+                    PvResult.UpstreamUnavailable ->
+                        call.respond(HttpStatusCode.BadGateway, ErrorResponse("upstream api unavailable"))
+                }
+            }
+
+            get("/secrets/{name}") {
+                val authHeader = call.request.headers[HttpHeaders.Authorization]
+                val token = authHeader
+                    ?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }
+                    ?.substring(7)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                val claims = token?.let { jwtService.verify(it) }
+                if (claims == null) {
+                    call.respond(HttpStatusCode.Unauthorized, ErrorResponse("invalid or expired auth token"))
+                    return@get
+                }
+
+                val apiKey = config.skyApiKey
+                if (apiKey.isNullOrBlank()) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("secrets api not configured"))
+                    return@get
+                }
+
+                val name = call.parameters["name"].orEmpty().trim()
+                if (PvService.normalizePlayerQuery(name) == null) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid player name"))
+                    return@get
+                }
+
+                when (val uuidLimit = secretsUuidLimiter.tryAcquire(claims.uuid)) {
+                    is RateLimitResult.Denied -> {
+                        call.response.header(HttpHeaders.RetryAfter, uuidLimit.retryAfterSeconds.toString())
+                        call.respond(HttpStatusCode.TooManyRequests, ErrorResponse("rate limited"))
+                        return@get
+                    }
+                    RateLimitResult.Allowed -> Unit
+                }
+
+                when (val ipLimit = secretsIpLimiter.tryAcquire(call.clientIp())) {
+                    is RateLimitResult.Denied -> {
+                        call.response.header(HttpHeaders.RetryAfter, ipLimit.retryAfterSeconds.toString())
+                        call.respond(HttpStatusCode.TooManyRequests, ErrorResponse("rate limited"))
+                        return@get
+                    }
+                    RateLimitResult.Allowed -> Unit
+                }
+
+                when (val result = pvService.getProfile(name, apiKey, maxAgeMillis = config.secretsCacheTtlSeconds * 1000L)) {
+                    is PvResult.Success -> {
+                        val secrets = PvProfileTrim.extractSecrets(result.response.profiles, result.response.uuid) ?: 0L
+                        call.respond(HttpStatusCode.OK, SecretsResponse(result.response.uuid, result.response.name, secrets))
+                    }
                     PvResult.NotFound ->
                         call.respond(HttpStatusCode.NotFound, ErrorResponse("player not found"))
                     is PvResult.RateLimited -> {

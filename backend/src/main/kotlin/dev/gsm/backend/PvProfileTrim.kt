@@ -27,6 +27,20 @@ object PvProfileTrim {
         "fastest_time_s_plus",
     )
     private val PET_FIELDS = listOf("type", "tier", "exp", "active", "heldItem", "skin")
+    private val FARMING_T12_MINIONS = setOf(
+        "WHEAT_12",
+        "CARROT_12",
+        "POTATO_12",
+        "PUMPKIN_12",
+        "MELON_12",
+        "MUSHROOM_12",
+        "COCOA_12",
+        "CACTUS_12",
+        "SUGAR_CANE_12",
+        "NETHER_WARTS_12",
+    )
+    private val MEDAL_RANK = mapOf("diamond" to 3, "platinum" to 2, "gold" to 1)
+    private const val MAX_MEDALS = 1_000
     private val SINGLE_DATA_INVENTORIES = listOf(
         "inv_contents",
         "inv_armor",
@@ -92,20 +106,83 @@ object PvProfileTrim {
     }
 
     private fun trimPlayerData(playerData: JsonObject?): JsonObject? {
-        val exp = playerData?.get("experience") as? JsonObject ?: return null
-        val skills = linkedMapOf<String, JsonElement>()
-        for ((key, value) in exp) {
-            if (key.startsWith("SKILL_") && value !is JsonNull) {
-                skills[key] = value
+        if (playerData == null) return null
+        val out = linkedMapOf<String, JsonElement>()
+        val exp = playerData["experience"] as? JsonObject
+        if (exp != null) {
+            val skills = linkedMapOf<String, JsonElement>()
+            for ((key, value) in exp) {
+                if (key.startsWith("SKILL_") && value !is JsonNull) {
+                    skills[key] = value
+                }
+            }
+            if (skills.isNotEmpty()) {
+                out["experience"] = JsonObject(skills)
             }
         }
-        if (skills.isEmpty()) return null
-        return JsonObject(mapOf("experience" to JsonObject(skills)))
+        val generators = playerData["crafted_generators"] as? JsonArray
+        if (generators != null) {
+            val farmingT12 = generators.mapNotNull { el ->
+                val name = (el as? JsonPrimitive)?.takeIf { it.isString }?.content
+                name?.takeIf { it in FARMING_T12_MINIONS }?.let(::JsonPrimitive)
+            }
+            if (farmingT12.isNotEmpty()) {
+                out["crafted_generators"] = JsonArray(farmingT12)
+            }
+        }
+        return out.takeIf { it.isNotEmpty() }?.let(::JsonObject)
     }
 
     private fun trimJacobsContest(jacobs: JsonObject?): JsonObject? {
-        val perks = singleFieldObject(jacobs?.get("perks"), "farming_level_cap") ?: return null
-        return JsonObject(mapOf("perks" to perks))
+        if (jacobs == null) return null
+        val out = linkedMapOf<String, JsonElement>()
+        val perksObj = jacobs["perks"] as? JsonObject
+        if (perksObj != null) {
+            val perks = linkedMapOf<String, JsonElement>()
+            putNonNull(perks, "farming_level_cap", perksObj["farming_level_cap"])
+            putNonNull(perks, "double_drops", perksObj["double_drops"])
+            if (perks.isNotEmpty()) {
+                out["perks"] = JsonObject(perks)
+            }
+        }
+        val contestsObj = jacobs["contests"] as? JsonObject
+        if (contestsObj != null) {
+            val ranked = contestsObj.entries.mapNotNull { (key, value) ->
+                val medal = ((value as? JsonObject)?.get("claimed_medal") as? JsonPrimitive)
+                    ?.takeIf { it.isString }?.content?.lowercase()
+                val rank = medal?.let { MEDAL_RANK[it] } ?: return@mapNotNull null
+                Triple(rank, key, medal)
+            }.sortedByDescending { it.first }.take(MAX_MEDALS)
+            if (ranked.isNotEmpty()) {
+                val trimmedContests = linkedMapOf<String, JsonElement>()
+                for ((_, key, medal) in ranked) {
+                    trimmedContests[key] = JsonObject(mapOf("claimed_medal" to JsonPrimitive(medal)))
+                }
+                out["contests"] = JsonObject(trimmedContests)
+            }
+        }
+        return out.takeIf { it.isNotEmpty() }?.let(::JsonObject)
+    }
+
+    fun extractSecrets(profiles: JsonArray, targetUuid: String): Long? {
+        val normalizedUuid = targetUuid.replace("-", "").lowercase()
+        var best: Long? = null
+        var selectedSecrets: Long? = null
+        for (element in profiles) {
+            val profile = element as? JsonObject ?: continue
+            val members = profile["members"] as? JsonObject ?: continue
+            val member = findMember(members, normalizedUuid) ?: continue
+            val dungeons = member["dungeons"] as? JsonObject ?: continue
+            val secrets = (dungeons["secrets"] as? JsonPrimitive)
+                ?.let { it.longOrNull ?: it.doubleOrNull?.toLong() }
+                ?.coerceAtLeast(0L)
+                ?: continue
+            if ((profile["selected"] as? JsonPrimitive)?.content == "true") {
+                selectedSecrets = secrets
+            }
+            if (best == null || secrets > best) best = secrets
+        }
+        return selectedSecrets ?: best
     }
 
     private fun trimPetsData(petsData: JsonObject?): JsonObject? {

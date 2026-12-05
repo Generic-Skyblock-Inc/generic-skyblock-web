@@ -49,17 +49,22 @@ class PvService(
 
     private data class CacheEntry(
         val response: PvResponse,
+        val fetchedAtMillis: Long,
         val expiresAtMillis: Long,
     )
 
-    suspend fun getProfile(queryName: String, apiKey: String): PvResult {
+    suspend fun getProfile(
+        queryName: String,
+        apiKey: String,
+        maxAgeMillis: Long = config.pvCacheTtlSeconds * 1000L,
+    ): PvResult {
         val normalizedKey = normalizePlayerQuery(queryName) ?: return PvResult.NotFound
 
-        getFreshCached(normalizedKey)?.let { return PvResult.Success(it) }
+        getFreshCached(normalizedKey, maxAgeMillis)?.let { return PvResult.Success(it) }
 
         var isLeader = false
         val deferred = inFlightMutex.withLock {
-            getFreshCached(normalizedKey)?.let { return PvResult.Success(it) }
+            getFreshCached(normalizedKey, maxAgeMillis)?.let { return PvResult.Success(it) }
             val existing = inFlight[normalizedKey]
             if (existing != null) {
                 existing
@@ -185,9 +190,11 @@ class PvService(
         return PvResult.Success(pvResponse)
     }
 
-    private fun getFreshCached(key: String): PvResponse? = synchronized(cacheLock) {
+    private fun getFreshCached(key: String, maxAgeMillis: Long): PvResponse? = synchronized(cacheLock) {
         val entry = cache[key] ?: return null
-        if (clockMillis() < entry.expiresAtMillis) entry.response else null
+        val now = clockMillis()
+        val maxExpires = entry.fetchedAtMillis + maxAgeMillis
+        if (now < minOf(entry.expiresAtMillis, maxExpires)) entry.response else null
     }
 
     private fun getStaleCached(key: String): PvResponse? = synchronized(cacheLock) {
@@ -195,8 +202,9 @@ class PvService(
     }
 
     private fun putCached(normalizedQuery: String, response: PvResponse) {
-        val expiresAt = clockMillis() + config.pvCacheTtlSeconds * 1000L
-        val entry = CacheEntry(response = response, expiresAtMillis = expiresAt)
+        val now = clockMillis()
+        val expiresAt = now + config.pvCacheTtlSeconds * 1000L
+        val entry = CacheEntry(response = response, fetchedAtMillis = now, expiresAtMillis = expiresAt)
         val keys = linkedSetOf(
             normalizedQuery,
             response.uuid,

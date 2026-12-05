@@ -29,6 +29,11 @@ data class Config(
     val pvIpRateLimitPerMinute: Int = 20,
     val pvUpstreamRateLimitPerMinute: Int = 60,
     val pvCacheTtlSeconds: Long = 180L,
+    val secretsRateLimitPerMinute: Int = 20,
+    val secretsIpRateLimitPerMinute: Int = 40,
+    val secretsCacheTtlSeconds: Long = 30L,
+    val priceRefreshSeconds: Long = 300L,
+    val priceCacheFile: String = "data/lowestbin.json",
 ) {
     val modFullRepo: String get() = "$githubOrg/$modRepo"
 
@@ -101,6 +106,11 @@ data class Config(
                 pvIpRateLimitPerMinute = positiveInt("PV_IP_RATE_LIMIT_PER_MINUTE", 20),
                 pvUpstreamRateLimitPerMinute = positiveInt("PV_UPSTREAM_RATE_LIMIT_PER_MINUTE", 60),
                 pvCacheTtlSeconds = get("PV_CACHE_TTL_SECONDS")?.toLongOrNull()?.takeIf { it >= 0 } ?: 180L,
+                secretsRateLimitPerMinute = positiveInt("SECRETS_RATE_LIMIT_PER_MINUTE", 20),
+                secretsIpRateLimitPerMinute = positiveInt("SECRETS_IP_RATE_LIMIT_PER_MINUTE", 40),
+                secretsCacheTtlSeconds = get("SECRETS_CACHE_TTL_SECONDS")?.toLongOrNull()?.takeIf { it >= 0 } ?: 30L,
+                priceRefreshSeconds = positiveLong("PRICE_REFRESH_SECONDS", 300L),
+                priceCacheFile = get("PRICE_CACHE_FILE") ?: "data/lowestbin.json",
             )
         }
     }

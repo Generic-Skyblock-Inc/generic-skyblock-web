@@ -284,3 +284,10 @@ data class PvResponse(
     val name: String,
     val profiles: JsonArray,
 )
+
+@Serializable
+data class SecretsResponse(
+    val uuid: String,
+    val name: String,
+    val secrets: Long,
+)
