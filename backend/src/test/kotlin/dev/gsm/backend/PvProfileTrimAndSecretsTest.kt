@@ -61,4 +61,57 @@ class PvProfileTrimAndSecretsTest {
         assertEquals("diamond", contests["100:1_1:WHEAT"]!!.jsonObject["claimed_medal"]!!.jsonPrimitive.content)
         assertEquals(42123L, PvProfileTrim.extractSecrets(trimmed, uuid))
     }
+
+    @Test
+    fun `trim keeps the overview fields and drops the rest`() {
+        val uuid = "0123456789abcdef0123456789abcdef"
+        val raw = json.parseToJsonElement(
+            """
+            {
+              "profiles": [
+                {
+                  "profile_id": "p1",
+                  "members": {
+                    "$uuid": {
+                      "skill_tree": {
+                        "experience": { "mining": 400000, "foraging": 1200 },
+                        "nodes": { "mining": { "mining_speed": 50 } }
+                      },
+                      "mining_core": {
+                        "powder_mithril": 500000,
+                        "powder_spent_mithril": 4000000,
+                        "powder_gemstone": 2000000,
+                        "powder_spent_glacite": 3000,
+                        "crystals": { "jade_crystal": { "state": "FOUND" } }
+                      },
+                      "accessory_bag_storage": { "highest_magical_power": 1731, "selected_power": "sighted", "tuning": {} },
+                      "fairy_soul": { "total_collected": 242, "unspent_souls": 2 },
+                      "nether_island_player_data": {
+                        "selected_faction": "mages",
+                        "mages_reputation": 12000,
+                        "kuudra_completed_tiers": { "none": 50, "infernal": 45, "highest_wave_infernal": 30 },
+                        "dojo": { "dojo_points_snake": 1000 }
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+            """.trimIndent(),
+        ).jsonObject
+
+        val member = PvProfileTrim.trim(raw, uuid)[0].jsonObject["members"]!!.jsonObject[uuid]!!.jsonObject
+
+        assertEquals("""{"experience":{"mining":400000}}""", member["skill_tree"].toString())
+        assertEquals(
+            setOf("powder_mithril", "powder_spent_mithril", "powder_gemstone", "powder_spent_glacite"),
+            member["mining_core"]!!.jsonObject.keys,
+        )
+        assertEquals("""{"highest_magical_power":1731,"selected_power":"sighted"}""", member["accessory_bag_storage"].toString())
+        assertEquals("""{"total_collected":242}""", member["fairy_soul"].toString())
+        assertEquals(
+            """{"selected_faction":"mages","mages_reputation":12000,"kuudra_completed_tiers":{"none":50,"infernal":45}}""",
+            member["nether_island_player_data"].toString(),
+        )
+    }
 }

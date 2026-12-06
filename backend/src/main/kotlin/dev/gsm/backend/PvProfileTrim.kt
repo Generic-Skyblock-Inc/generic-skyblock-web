@@ -39,6 +39,10 @@ object PvProfileTrim {
         "SUGAR_CANE_12",
         "NETHER_WARTS_12",
     )
+    private val MINING_POWDER_FIELDS = listOf("mithril", "gemstone", "glacite").flatMap { listOf("powder_$it", "powder_spent_$it") }
+    private val ACCESSORY_BAG_FIELDS = listOf("highest_magical_power", "selected_power")
+    private val CRIMSON_FIELDS = listOf("selected_faction", "mages_reputation", "barbarians_reputation")
+    private val KUUDRA_TIERS = listOf("none", "hot", "burning", "fiery", "infernal")
     private val MEDAL_RANK = mapOf("diamond" to 3, "platinum" to 2, "gold" to 1)
     private const val MAX_MEDALS = 1_000
     private val SINGLE_DATA_INVENTORIES = listOf(
@@ -93,16 +97,32 @@ object PvProfileTrim {
         trimPlayerData(member["player_data"] as? JsonObject)?.let { out["player_data"] = it }
         trimJacobsContest(member["jacobs_contest"] as? JsonObject)?.let { out["jacobs_contest"] = it }
         trimPetsData(member["pets_data"] as? JsonObject)?.let { out["pets_data"] = it }
-        singleFieldObject(member["mining_core"], "experience")?.let { out["mining_core"] = it }
-        singleFieldObject(member["accessory_bag_storage"], "highest_magical_power")?.let {
-            out["accessory_bag_storage"] = it
-        }
+        trimSkillTree(member["skill_tree"] as? JsonObject)?.let { out["skill_tree"] = it }
+        pickFields(member["mining_core"], MINING_POWDER_FIELDS)?.let { out["mining_core"] = it }
+        pickFields(member["accessory_bag_storage"], ACCESSORY_BAG_FIELDS)?.let { out["accessory_bag_storage"] = it }
+        singleFieldObject(member["fairy_soul"], "total_collected")?.let { out["fairy_soul"] = it }
+        trimCrimson(member["nether_island_player_data"] as? JsonObject)?.let { out["nether_island_player_data"] = it }
         trimSlayer(member["slayer"] as? JsonObject)?.let { out["slayer"] = it }
         trimDungeons(member["dungeons"] as? JsonObject)?.let { out["dungeons"] = it }
         mergeCoopCollections(allMembers)?.let { out["collection"] = it }
         trimInventory(member["inventory"] as? JsonObject)?.let { out["inventory"] = it }
 
         return JsonObject(out)
+    }
+
+    private fun trimSkillTree(skillTree: JsonObject?): JsonObject? {
+        val mining = singleFieldObject(skillTree?.get("experience"), "mining") ?: return null
+        return JsonObject(mapOf("experience" to mining))
+    }
+
+    private fun trimCrimson(crimson: JsonObject?): JsonObject? {
+        if (crimson == null) return null
+        val out = linkedMapOf<String, JsonElement>()
+        for (key in CRIMSON_FIELDS) {
+            putNonNull(out, key, crimson[key])
+        }
+        pickFields(crimson["kuudra_completed_tiers"], KUUDRA_TIERS)?.let { out["kuudra_completed_tiers"] = it }
+        return out.takeIf { it.isNotEmpty() }?.let(::JsonObject)
     }
 
     private fun trimPlayerData(playerData: JsonObject?): JsonObject? {
@@ -326,6 +346,15 @@ object PvProfileTrim {
             out["sacks_counts"] = sacks
         }
 
+        return out.takeIf { it.isNotEmpty() }?.let(::JsonObject)
+    }
+
+    private fun pickFields(element: JsonElement?, fields: List<String>): JsonObject? {
+        val obj = element as? JsonObject ?: return null
+        val out = linkedMapOf<String, JsonElement>()
+        for (key in fields) {
+            putNonNull(out, key, obj[key])
+        }
         return out.takeIf { it.isNotEmpty() }?.let(::JsonObject)
     }
 
