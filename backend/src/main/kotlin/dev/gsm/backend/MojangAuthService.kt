@@ -10,7 +10,9 @@ import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
+import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.HexFormat
 
 sealed interface AuthVerifyResult {
     data class Success(val response: AuthVerifyResponse) : AuthVerifyResult
@@ -52,18 +54,22 @@ class MojangAuthService(
         )
     }
 
-    suspend fun verify(username: String, serverId: String): AuthVerifyResult {
-        if (!JwtService.USERNAME_REGEX.matches(username) || !SERVER_ID_REGEX.matches(serverId)) {
+    suspend fun verify(username: String, serverId: String, nonce: String? = null): AuthVerifyResult {
+        if (!JwtService.USERNAME_REGEX.matches(username) ||
+            !SERVER_ID_REGEX.matches(serverId) ||
+            (nonce != null && !NONCE_REGEX.matches(nonce))
+        ) {
             return AuthVerifyResult.InvalidRequest
         }
         if (!consumeChallenge(serverId)) {
             return AuthVerifyResult.InvalidChallenge
         }
+        val joinedServerId = nonce?.let { joinServerId(it, serverId) } ?: serverId
 
         val response = try {
             http.get("$mojangBaseUrl/session/minecraft/hasJoined") {
                 parameter("username", username)
-                parameter("serverId", serverId)
+                parameter("serverId", joinedServerId)
                 header(HttpHeaders.Accept, "application/json")
                 header(HttpHeaders.UserAgent, "gsm-backend/1.0")
             }
@@ -152,6 +158,14 @@ class MojangAuthService(
 
     companion object {
         val SERVER_ID_REGEX = Regex("^[0-9a-f]{40}$")
+        val NONCE_REGEX = Regex("^[0-9a-f]{40}$")
         private const val HEX_CHARS = "0123456789abcdef"
+        private const val JOIN_SERVER_ID_PREFIX = "gsm-auth-v1:"
+
+        fun joinServerId(nonce: String, challenge: String): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest("$JOIN_SERVER_ID_PREFIX$nonce:$challenge".toByteArray(Charsets.UTF_8))
+            return HexFormat.of().formatHex(digest, 0, 20)
+        }
     }
 }

@@ -262,6 +262,7 @@ data class AuthChallengeResponse(
 data class AuthVerifyRequest(
     val username: String,
     val serverId: String,
+    val nonce: String? = null,
 )
 
 @Serializable

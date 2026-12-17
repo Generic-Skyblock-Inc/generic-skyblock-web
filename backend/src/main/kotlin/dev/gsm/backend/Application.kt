@@ -228,10 +228,10 @@ fun Application.gsmModule(
                     return@post
                 }
 
-                when (val result = mojangAuth.verify(request.username, request.serverId)) {
+                when (val result = mojangAuth.verify(request.username, request.serverId, request.nonce)) {
                     is AuthVerifyResult.Success -> call.respond(HttpStatusCode.OK, result.response)
                     AuthVerifyResult.InvalidRequest ->
-                        call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid username or serverId"))
+                        call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid username, serverId or nonce"))
                     AuthVerifyResult.InvalidChallenge ->
                         call.respond(HttpStatusCode.Unauthorized, ErrorResponse("invalid or expired challenge"))
                     AuthVerifyResult.VerificationFailed ->
