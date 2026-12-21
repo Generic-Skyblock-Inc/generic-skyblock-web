@@ -1,7 +1,11 @@
 import type { Metadata } from "next";
 import { formatBytes, formatDate, getReleases, modRepository } from "@/lib/releases";
 
-export const metadata: Metadata = { title: "Releases" };
+export const metadata: Metadata = {
+  title: "Releases and Downloads",
+  description: "Download Generic Skyblock Mod for Minecraft 26.2 and 26.3, with release notes and SHA-256 checksums.",
+  alternates: { canonical: "/releases" },
+};
 export const dynamic = "force-dynamic";
 
 export default async function ReleasesPage() {

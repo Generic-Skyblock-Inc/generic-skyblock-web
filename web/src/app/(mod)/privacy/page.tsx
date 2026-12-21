@@ -1,7 +1,10 @@
 import type { Metadata } from "next";
 import { modRepository } from "@/lib/releases";
 
-export const metadata: Metadata = { title: "Privacy Policy" };
+export const metadata: Metadata = {
+  title: "Privacy Policy",
+  alternates: { canonical: "/privacy" },
+};
 
 export default function PrivacyPage() {
   return (
@@ -21,8 +24,14 @@ export default function PrivacyPage() {
 
       <h2>Lookups</h2>
       <p>
-        Features like profile and item lookup can request data from public sources such as Hypixel,
-        Mojang, and the NotEnoughUpdates (NEU) repository.
+        Prices and item data come from public sources such as Hypixel and the NotEnoughUpdates (NEU)
+        repository, and from genericskyblockmod.com.
+      </p>
+      <p>
+        Player lookups go through genericskyblockmod.com. Before the first one, the mod confirms your
+        Minecraft account with Mojang. Your access token is sent to Mojang only. Our server receives
+        your username, a one-time code, and the name of the player you look up. Lookups happen when you
+        open a profile, and when the Party Finder shows stats for a player who joins your party.
       </p>
 
       <h2>Questions</h2>

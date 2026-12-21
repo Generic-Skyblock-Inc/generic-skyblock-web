@@ -1,10 +1,14 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import SiteShell from "@/components/SiteShell";
-import { botPaths, botRepository, siteLinks } from "@/lib/site";
+import { botOrigin, botPaths, botRepository, siteLinks } from "@/lib/site";
 
 export const metadata: Metadata = {
-  title: { default: "Generic Skyblock Bot", template: "%s · Generic Skyblock Bot" },
+  metadataBase: new URL(botOrigin),
+  title: {
+    default: "Generic Skyblock Bot | Hypixel SkyBlock Stats for Discord",
+    template: "%s | Generic Skyblock Bot",
+  },
   description: "Look up Hypixel SkyBlock player stats, progression, and networth from Discord.",
 };
 

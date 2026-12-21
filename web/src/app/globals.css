@@ -99,6 +99,7 @@ main:has(.hero) {
 
 h1,
 h2,
+h3,
 p,
 ol,
 ul {
@@ -106,7 +107,8 @@ ul {
 }
 
 h1,
-h2 {
+h2,
+h3 {
   line-height: 1.25;
   text-wrap: balance;
 }
@@ -120,6 +122,11 @@ h1 {
 h2 {
   margin-bottom: 8px;
   font-size: 1.125rem;
+}
+
+h3 {
+  margin-bottom: 4px;
+  font-size: 1rem;
 }
 
 p {
@@ -248,12 +255,77 @@ kbd {
   text-align: left;
 }
 
+.feature-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px 24px;
+  margin-top: 16px;
+}
+
+.breadcrumbs {
+  margin-bottom: 12px;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.breadcrumbs a {
+  color: var(--secondary);
+}
+
+.table-scroll {
+  margin-bottom: 12px;
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+}
+
+th,
+td {
+  padding: 8px 12px 8px 0;
+  border-bottom: 1px solid var(--divider);
+  text-align: left;
+  vertical-align: top;
+}
+
+td {
+  color: var(--secondary);
+}
+
+th {
+  overflow-wrap: normal;
+}
+
+thead th:first-child {
+  width: 32%;
+}
+
+tbody th {
+  font-weight: 550;
+}
+
+.category-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-bottom: 12px;
+}
+
+.prose section {
+  margin-top: 20px;
+}
+
 .prose li,
 .prose p,
+.install p,
 .install li {
   color: var(--secondary);
 }
 
+.prose ol,
 .prose ul {
   margin-bottom: 12px;
 }

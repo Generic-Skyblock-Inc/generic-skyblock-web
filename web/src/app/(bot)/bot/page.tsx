@@ -1,5 +1,8 @@
+import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { botPaths, botRepository } from "@/lib/site";
+
+export const metadata: Metadata = { alternates: { canonical: "/" } };
 
 export default async function BotPage() {
   const paths = botPaths((await headers()).get("host"));
