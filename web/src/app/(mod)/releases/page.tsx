@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { ReleaseNotes } from "@/components/ReleaseNotes";
 import { formatBytes, formatDate, getReleases, modRepository } from "@/lib/releases";
 
 export const metadata: Metadata = {
@@ -30,7 +31,6 @@ export default async function ReleasesPage() {
                   <h2><a href={release.url}>{release.tag}</a></h2>
                   {date && <time dateTime={release.publishedAt}>{date}</time>}
                 </header>
-                {release.notes && <p className="release-notes">{release.notes}</p>}
                 <ul className="release-files">
                   {release.files.map((file) => (
                     <li key={file.name}>
@@ -46,6 +46,7 @@ export default async function ReleasesPage() {
                     </li>
                   ))}
                 </ul>
+                <ReleaseNotes notes={release.notes} />
               </article>
             );
           })}

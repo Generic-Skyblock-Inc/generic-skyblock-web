@@ -436,9 +436,21 @@ body:has(.download-dialog[open]) {
 }
 
 .release-notes {
-  margin: 10px 0 0;
+  margin-top: 16px;
   color: var(--secondary);
-  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.release-notes h3 {
+  color: var(--text);
+}
+
+.release-notes :is(ul, p) {
+  margin-bottom: 16px;
+}
+
+.release-notes > :last-child {
+  margin-bottom: 0;
 }
 
 .release-files:not(:empty) {
