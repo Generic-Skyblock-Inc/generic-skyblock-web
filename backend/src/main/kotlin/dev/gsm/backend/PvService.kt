@@ -11,10 +11,15 @@ import io.ktor.http.encodeURLPathPart
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -49,6 +54,7 @@ class PvService(
 
     private data class CacheEntry(
         val response: PvResponse,
+        val detailed: Boolean,
         val fetchedAtMillis: Long,
         val expiresAtMillis: Long,
     )
@@ -57,20 +63,23 @@ class PvService(
         queryName: String,
         apiKey: String,
         maxAgeMillis: Long = config.pvCacheTtlSeconds * 1000L,
+        detailed: Boolean = true,
     ): PvResult {
         val normalizedKey = normalizePlayerQuery(queryName) ?: return PvResult.NotFound
 
-        getFreshCached(normalizedKey, maxAgeMillis)?.let { return PvResult.Success(it) }
+        val flightKey = if (detailed) normalizedKey else "$normalizedKey:basic"
+
+        getFreshCached(normalizedKey, maxAgeMillis, detailed)?.let { return PvResult.Success(it) }
 
         var isLeader = false
         val deferred = inFlightMutex.withLock {
-            getFreshCached(normalizedKey, maxAgeMillis)?.let { return PvResult.Success(it) }
-            val existing = inFlight[normalizedKey]
+            getFreshCached(normalizedKey, maxAgeMillis, detailed)?.let { return PvResult.Success(it) }
+            val existing = inFlight[flightKey]
             if (existing != null) {
                 existing
             } else {
                 isLeader = true
-                CompletableDeferred<PvResult>().also { inFlight[normalizedKey] = it }
+                CompletableDeferred<PvResult>().also { inFlight[flightKey] = it }
             }
         }
 
@@ -81,7 +90,7 @@ class PvService(
         val job = scope.launch {
             var result: PvResult? = null
             try {
-                result = fetchUpstream(queryName, normalizedKey, apiKey)
+                result = fetchUpstream(queryName, normalizedKey, apiKey, detailed)
             } catch (e: CancellationException) {
                 deferred.cancel(e)
                 throw e
@@ -90,7 +99,7 @@ class PvService(
                 result = PvResult.UpstreamUnavailable
             } finally {
                 inFlightMutex.withLock {
-                    inFlight.remove(normalizedKey)
+                    inFlight.remove(flightKey)
                 }
                 if (!deferred.isCompleted) {
                     deferred.complete(result ?: PvResult.UpstreamUnavailable)
@@ -99,14 +108,19 @@ class PvService(
         }
 
         if (job.isCancelled && !deferred.isCompleted) {
-            inFlightMutex.withLock { inFlight.remove(normalizedKey) }
+            inFlightMutex.withLock { inFlight.remove(flightKey) }
             deferred.cancel()
         }
 
         return deferred.await()
     }
 
-    private suspend fun fetchUpstream(queryName: String, normalizedKey: String, apiKey: String): PvResult {
+    private suspend fun fetchUpstream(
+        queryName: String,
+        normalizedKey: String,
+        apiKey: String,
+        detailed: Boolean,
+    ): PvResult {
         when (val budget = upstreamRateLimiter.tryAcquire(UPSTREAM_LIMIT_KEY)) {
             is RateLimitResult.Allowed -> Unit
             is RateLimitResult.Denied -> {
@@ -179,19 +193,64 @@ class PvService(
             ?.takeIf { it.isNotEmpty() }
             ?: queryName
 
-        val trimmedProfiles = PvProfileTrim.trim(root, resolvedUuid)
+        val (gardens, museums) = fetchDetails(if (detailed) profileIds(root) else emptyList(), apiKey)
+        val trimmedProfiles = PvProfileTrim.trim(root, resolvedUuid, gardens, museums)
         val pvResponse = PvResponse(
             uuid = resolvedUuid,
             name = resolvedName,
             profiles = trimmedProfiles,
         )
 
-        putCached(normalizedKey, pvResponse)
+        putCached(normalizedKey, pvResponse, detailed)
         return PvResult.Success(pvResponse)
     }
 
-    private fun getFreshCached(key: String, maxAgeMillis: Long): PvResponse? = synchronized(cacheLock) {
-        val entry = cache[key] ?: return null
+    private fun profileIds(root: JsonObject): List<String> =
+        (root["profiles"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+            .sortedByDescending { (it["selected"] as? JsonPrimitive)?.booleanOrNull == true }
+            .mapNotNull { (it["profile_id"] as? JsonPrimitive)?.contentOrNull }
+            .filter(PROFILE_ID_REGEX::matches)
+            .take(MAX_DETAILED_PROFILES)
+
+    private suspend fun fetchDetails(
+        profileIds: List<String>,
+        apiKey: String,
+    ): Pair<Map<String, JsonObject>, Map<String, JsonObject>> = coroutineScope {
+        val gardens = profileIds.map { id -> async { fetchDetail(ProfileDetail.GARDEN, id, apiKey)?.let { id to it } } }
+        val museums = profileIds.map { id -> async { fetchDetail(ProfileDetail.MUSEUM, id, apiKey)?.let { id to it } } }
+        gardens.awaitAll().filterNotNull().toMap() to museums.awaitAll().filterNotNull().toMap()
+    }
+
+    private suspend fun fetchDetail(detail: ProfileDetail, profileId: String, apiKey: String): JsonObject? {
+        if (upstreamRateLimiter.tryAcquire(detail.path) is RateLimitResult.Denied) return null
+        return try {
+            withTimeoutOrNull(DETAIL_TIMEOUT_MILLIS) {
+                val response = http.get("${config.skyApiBase}/${detail.path}/$profileId") {
+                    parameter("apiKey", apiKey)
+                    header(HttpHeaders.Accept, "application/json")
+                    header(HttpHeaders.UserAgent, "gsm-backend/1.0")
+                }
+                if (response.status != HttpStatusCode.OK) {
+                    logger.debug("No {} for a profile, HTTP {}", detail.path, response.status.value)
+                    return@withTimeoutOrNull null
+                }
+                (json.parseToJsonElement(response.bodyAsText()) as? JsonObject)?.get(detail.field) as? JsonObject
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.debug("Failed to load {}: {}", detail.path, e.message)
+            null
+        }
+    }
+
+    private enum class ProfileDetail(val path: String, val field: String) {
+        GARDEN("garden", "garden"),
+        MUSEUM("museum", "members"),
+    }
+
+    private fun getFreshCached(key: String, maxAgeMillis: Long, detailed: Boolean): PvResponse? = synchronized(cacheLock) {
+        val entry = cache[key]?.takeIf { it.detailed || !detailed } ?: return null
         val now = clockMillis()
         val maxExpires = entry.fetchedAtMillis + maxAgeMillis
         if (now < minOf(entry.expiresAtMillis, maxExpires)) entry.response else null
@@ -201,10 +260,10 @@ class PvService(
         cache[key]?.response
     }
 
-    private fun putCached(normalizedQuery: String, response: PvResponse) {
+    private fun putCached(normalizedQuery: String, response: PvResponse, detailed: Boolean) {
         val now = clockMillis()
         val expiresAt = now + config.pvCacheTtlSeconds * 1000L
-        val entry = CacheEntry(response = response, fetchedAtMillis = now, expiresAtMillis = expiresAt)
+        val entry = CacheEntry(response = response, detailed = detailed, fetchedAtMillis = now, expiresAtMillis = expiresAt)
         val keys = linkedSetOf(
             normalizedQuery,
             response.uuid,
@@ -224,6 +283,9 @@ class PvService(
     companion object {
         private const val UPSTREAM_LIMIT_KEY = "upstream"
         private const val DEFAULT_UPSTREAM_RETRY_AFTER_SECONDS = 5L
+        private const val DETAIL_TIMEOUT_MILLIS = 5_000L
+        private const val MAX_DETAILED_PROFILES = 4
+        private val PROFILE_ID_REGEX = Regex("[0-9a-fA-F-]{32,36}")
         private val UNDASHED_UUID_REGEX = Regex("^[0-9a-fA-F]{32}$")
         private val DASHED_UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 

@@ -122,14 +122,21 @@ class PriceCache(
         private const val MIN_ITEMS = 1_000
 
         val DEFAULT_SOURCES = listOf(
+            LowestBinSource("https://hysky.de/api/auctions/lowestbins", LowestBinKeys.SKYBLOCKER),
             LowestBinSource("https://api.eliteskyblock.com/resources/auctions/neu", LowestBinKeys.NEU),
             LowestBinSource("https://moulberry.codes/lowestbin.json", LowestBinKeys.NEU),
-            LowestBinSource("https://hysky.de/api/auctions/lowestbins", LowestBinKeys.SKYBLOCKER),
+        )
+
+        const val AVERAGE_REFRESH_MILLIS = 3_600_000L
+
+        val AVERAGE_SOURCES = listOf(
+            LowestBinSource("https://hysky.de/api/auctions/lowestbins/average/3day.json", LowestBinKeys.SKYBLOCKER),
         )
 
         private val PET_RARITIES = listOf("COMMON", "UNCOMMON", "RARE", "EPIC", "LEGENDARY", "MYTHIC")
         private val PET = Regex("""^LVL_(\d+)_([A-Z]+)_(.+)$""")
         private val RUNE = Regex("""^(.+_RUNE)_(\d+)$""")
+        private val CAKE = Regex("""^NEW_YEAR_CAKE_(\d+)$""")
         private val POTION = Regex("""^(.+)_POTION_(\d+)$""")
 
         fun skyblockerToNeu(prices: Map<String, Double>): Map<String, Double> = buildMap {
@@ -147,6 +154,7 @@ class PriceCache(
                 return if (level == "1") "$type;$tier" else "$type;$tier+$level"
             }
             RUNE.matchEntire(id)?.let { return "${it.groupValues[1]};${it.groupValues[2]}" }
+            CAKE.matchEntire(id)?.let { return "NEW_YEAR_CAKE+${it.groupValues[1]}" }
             POTION.matchEntire(id)?.let { return "POTION_${it.groupValues[1]};${it.groupValues[2]}" }
             return null
         }

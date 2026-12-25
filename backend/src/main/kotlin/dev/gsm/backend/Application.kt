@@ -1,7 +1,7 @@
 package dev.gsm.backend
 
 import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
+import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -63,7 +63,7 @@ fun Application.gsmModule(
     }
 
     val ownClient = httpClient == null
-    val client = httpClient ?: HttpClient(CIO) {
+    val client = httpClient ?: HttpClient(Java) {
         install(HttpTimeout) {
             connectTimeoutMillis = 10_000
             requestTimeoutMillis = 20_000
@@ -97,6 +97,11 @@ fun Application.gsmModule(
         client, json, Path.of(config.priceCacheFile), config.priceRefreshSeconds * 1_000, clockMillis = clockMillis,
     )
     priceCache.start(backgroundScope)
+    val averagePriceCache = PriceCache(
+        client, json, Path.of(config.priceCacheFile).resolveSibling("averagebin.json"), PriceCache.AVERAGE_REFRESH_MILLIS,
+        PriceCache.AVERAGE_SOURCES, clockMillis,
+    )
+    averagePriceCache.start(backgroundScope)
 
     monitor.subscribe(ApplicationStopped) {
         backgroundScope.cancel()
@@ -151,8 +156,8 @@ fun Application.gsmModule(
                 }
             }
 
-            get("/prices/lowestbin") {
-                val snapshot = priceCache.lowestBin
+            for ((path, cache) in listOf("lowestbin" to priceCache, "averagebin" to averagePriceCache)) get("/prices/$path") {
+                val snapshot = cache.lowestBin
                 if (snapshot == null) {
                     call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("prices not loaded yet"))
                     return@get
@@ -344,7 +349,7 @@ fun Application.gsmModule(
                     RateLimitResult.Allowed -> Unit
                 }
 
-                when (val result = pvService.getProfile(name, apiKey, maxAgeMillis = config.secretsCacheTtlSeconds * 1000L)) {
+                when (val result = pvService.getProfile(name, apiKey, maxAgeMillis = config.secretsCacheTtlSeconds * 1000L, detailed = false)) {
                     is PvResult.Success -> {
                         val secrets = PvProfileTrim.extractSecrets(result.response.profiles, result.response.uuid) ?: 0L
                         call.respond(HttpStatusCode.OK, SecretsResponse(result.response.uuid, result.response.name, secrets))
