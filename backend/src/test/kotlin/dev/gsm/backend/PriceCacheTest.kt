@@ -67,7 +67,7 @@ class PriceCacheTest {
         val body = """
             {"LVL_1_LEGENDARY_ENDER_DRAGON": 390000000, "LVL_100_LEGENDARY_ENDER_DRAGON": 400000000,
              "LVL_200_LEGENDARY_GOLDEN_DRAGON": 759000000, "LVL_1_SPECIAL_HOUND": 5,
-             "AXE_FADING_BLUE_RUNE_2": 12000, "SPEED_POTION_3": 900, "NEW_YEAR_CAKE_532": 4000000, "HYPERION": 1000000000, ${filler("ITEM")}}
+             "AXE_FADING_BLUE_RUNE_2": 12000, "SPEED_POTION_3": 900, "GOD_POTION_2": 1950000, "NEW_YEAR_CAKE_532": 4000000, "HYPERION": 1000000000, ${filler("ITEM")}}
         """.trimIndent()
         val cache = cache(mapOf("https://skyblocker.test/c" to (HttpStatusCode.OK to body)))
         assertTrue(cache.refresh())
@@ -78,6 +78,7 @@ class PriceCacheTest {
         assertEquals(759_000_000.0, prices["GOLDEN_DRAGON;4+200"]!!.jsonPrimitive.double)
         assertEquals(12_000.0, prices["AXE_FADING_BLUE_RUNE;2"]!!.jsonPrimitive.double)
         assertEquals(900.0, prices["POTION_SPEED;3"]!!.jsonPrimitive.double)
+        assertEquals(1_950_000.0, prices["GOD_POTION_2"]!!.jsonPrimitive.double)
         assertEquals(4_000_000.0, prices["NEW_YEAR_CAKE+532"]!!.jsonPrimitive.double)
         assertEquals(1_000_000_000.0, prices["HYPERION"]!!.jsonPrimitive.double)
         assertEquals(5.0, prices["LVL_1_SPECIAL_HOUND"]!!.jsonPrimitive.double)

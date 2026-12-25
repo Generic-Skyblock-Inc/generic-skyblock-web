@@ -137,7 +137,7 @@ class PriceCache(
         private val PET = Regex("""^LVL_(\d+)_([A-Z]+)_(.+)$""")
         private val RUNE = Regex("""^(.+_RUNE)_(\d+)$""")
         private val CAKE = Regex("""^NEW_YEAR_CAKE_(\d+)$""")
-        private val POTION = Regex("""^(.+)_POTION_(\d+)$""")
+        private val POTION = Regex("""^(?!GOD_POTION_)(.+)_POTION_(\d+)$""")
 
         fun skyblockerToNeu(prices: Map<String, Double>): Map<String, Double> = buildMap {
             for ((id, price) in prices) {
